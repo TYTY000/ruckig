@@ -1,30 +1,24 @@
 #pragma once
 
-#include <array>
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cmath>
 
-
 namespace ruckig {
 
-template<typename T>
-inline T pow2(T v) {
-    return v * v;
-}
-
+template <typename T> inline T pow2(T v) { return v * v; }
 
 namespace roots {
 
 // Use own set class on stack for real-time capability
-template<typename T, size_t N>
-class Set {
+template <typename T, size_t N> class Set {
 protected:
     using Container = typename std::array<T, N>;
     using iterator = typename Container::iterator;
 
     Container data;
-    size_t size {0};
+    size_t size{0};
 
 public:
     // Sort when accessing the elements
@@ -33,34 +27,44 @@ public:
         return data.begin();
     }
 
-    const iterator end() {
-        return data.begin() + size;
-    }
+    const iterator end() { return data.begin() + size; }
 
     void insert(T value) {
+        if constexpr (std::is_floating_point_v<T>) {
+            if (!std::isfinite(value)) {
+                return;
+            }
+
+            for (size_t i = 0; i < size; ++i) {
+                const T tol = T(8) * std::numeric_limits<T>::epsilon() *
+                              std::max(std::abs(data[i]), std::abs(value));
+
+                if (std::abs(data[i] - value) <= tol) {
+                    return;
+                }
+            }
+        }
+
         data[size] = value;
         ++size;
     }
 };
 
-
 // Set that only inserts positive values
-template<typename T, size_t N>
-class PositiveSet: public Set<T, N> {
+template <typename T, size_t N> class PositiveSet : public Set<T, N> {
 public:
     void insert(T value) {
-        if (value >= 0) {
+        if (value >= 0 && std::isfinite(value)) {
             Set<T, N>::insert(value);
         }
     }
 };
 
-
 //! Calculate all roots of a*x^3 + b*x^2 + c*x + d = 0
 inline PositiveSet<double, 3> solve_cubic(double a, double b, double c, double d) {
     PositiveSet<double, 3> roots;
 
-    if (std::abs(d) < DBL_EPSILON) {
+    if (d == 0.0) {
         // First solution is x = 0
         roots.insert(0.0);
 
@@ -81,14 +85,15 @@ inline PositiveSet<double, 3> solve_cubic(double a, double b, double c, double d
         } else {
             // Quadratic equation
             const double discriminant = c * c - 4 * b * d;
-            if (discriminant >= 0) {
-                const double inv2b = 1.0 / (2 * b);
-                const double y = std::sqrt(discriminant);
-                roots.insert((-c + y) * inv2b);
-                roots.insert((-c - y) * inv2b);
+            if (discriminant == 0.0) {
+                roots.insert(-0.5 * c / b);
+            } else if (discriminant > 0.0) {
+                // Recover the smaller root from the product to avoid cancellation.
+                const double q = -0.5 * c - 0.5 * std::copysign(std::sqrt(discriminant), c);
+                roots.insert(q / b);
+                roots.insert(d / q);
             }
         }
-
     } else {
         // Cubic equation
         const double inva = 1.0 / a;
@@ -98,11 +103,12 @@ inline PositiveSet<double, 3> solve_cubic(double a, double b, double c, double d
         const double p = (a * c - bb / 3) * invaa;
         const double halfq = (2 * bb * b - 9 * a * b * c + 27 * a * a * d) / 54 * invaa * inva;
         const double yy = p * p * p / 27 + halfq * halfq;
+        const double yy_tol = 8.0 * DBL_EPSILON * (fabs(p * p * p / 27.0) + fabs(halfq * halfq));
 
         constexpr double cos120 = -0.50;
         constexpr double sin120 = 0.866025403784438646764;
 
-        if (yy > DBL_EPSILON) {
+        if (yy > yy_tol) {
             // Sqrt is positive: one real solution
             const double y = std::sqrt(yy);
             const double uuu = -halfq + y;
@@ -110,7 +116,7 @@ inline PositiveSet<double, 3> solve_cubic(double a, double b, double c, double d
             const double www = std::abs(uuu) > std::abs(vvv) ? uuu : vvv;
             const double w = std::cbrt(www);
             roots.insert(w - p / (3 * w) - bover3a);
-        } else if (yy < -DBL_EPSILON) {
+        } else if (yy < -yy_tol) {
             // Sqrt is negative: three real solutions
             const double x = -halfq;
             const double y = std::sqrt(-yy);
@@ -151,7 +157,7 @@ inline PositiveSet<double, 3> solve_cubic(double a, double b, double c, double d
 // Solve resolvent eqaution of corresponding Quartic equation
 // The input x must be of length 3
 // Number of zeros are returned
-inline int solve_resolvent(std::array<double, 3>& x, double a, double b, double c) {
+inline int solve_resolvent(std::array<double, 3> &x, double a, double b, double c) {
     constexpr double cos120 = -0.50;
     constexpr double sin120 = 0.866025403784438646764;
 
@@ -198,26 +204,29 @@ inline int solve_resolvent(std::array<double, 3>& x, double a, double b, double 
 inline PositiveSet<double, 4> solve_quart_monic(double a, double b, double c, double d) {
     PositiveSet<double, 4> roots;
 
-    if (std::abs(d) < DBL_EPSILON) {
-        if (std::abs(c) < DBL_EPSILON) {
-            roots.insert(0.0);
+    if (a == 0.0 && b == 0.0 && c == 0.0 && std::isfinite(d)) {
+        if (d <= 0.0) {
+            roots.insert(sqrt(sqrt(fabs(d))));
+        }
+        return roots;
+    }
 
-            const double D = a * a - 4 * b;
-            if (std::abs(D) < DBL_EPSILON) {
-                roots.insert(-a / 2);
-            } else if (D > 0.0) {
-                const double sqrtD = std::sqrt(D);
-                roots.insert((-a - sqrtD) / 2);
-                roots.insert((-a + sqrtD) / 2);
+    if (a == 0.0 && c == 0.0) {
+        // Solve for y = x^2. solve_cubic returns only nonnegative roots.
+        for (double y : solve_cubic(0.0, 1.0, b, d)) {
+            roots.insert(std::sqrt(y));
+        }
+        return roots;
+    }
+
+    if (d == 0.0) {
+        roots.insert(0.0);
+        for (double x : solve_cubic(1.0, a, b, c)) {
+            if (x > 0.0) {
+                roots.insert(x);
             }
-            return roots;
         }
-
-        if (std::abs(a) < DBL_EPSILON && std::abs(b) < DBL_EPSILON) {
-            roots.insert(0.0);
-            roots.insert(-std::cbrt(c));
-            return roots;
-        }
+        return roots;
     }
 
     const double a3 = -b;
@@ -259,7 +268,7 @@ inline PositiveSet<double, 4> solve_quart_monic(double a, double b, double c, do
         p2 = (c - a * q2) / (q1 - q2);
     }
 
-    constexpr double eps {16 * DBL_EPSILON};
+    constexpr double eps{16 * DBL_EPSILON};
 
     D = p1 * p1 - 4 * q1;
     if (std::abs(D) < eps) {
@@ -283,50 +292,42 @@ inline PositiveSet<double, 4> solve_quart_monic(double a, double b, double c, do
 }
 
 //! Calculate the quartic equation: x^4 + b*x^3 + c*x^2 + d*x + e = 0
-inline PositiveSet<double, 4> solve_quart_monic(const std::array<double, 4>& polynom) {
+inline PositiveSet<double, 4> solve_quart_monic(const std::array<double, 4> &polynom) {
     return solve_quart_monic(polynom[0], polynom[1], polynom[2], polynom[3]);
 }
 
-
 //! Evaluate a polynomial of order N at x
-template<size_t N>
-inline double poly_eval(const std::array<double, N>& p, double x) {
-    double retVal = 0.0;
+template <size_t N> inline double poly_eval(const std::array<double, N> &p, double x) {
     if constexpr (N == 0) {
-        return retVal;
+        return 0.0;
     }
 
-    if (std::abs(x) < DBL_EPSILON) {
-        retVal = p[N - 1];
-    } else if (x == 1.0) {
-        for (int i = N - 1; i >= 0; i--) {
-            retVal += p[i];
-        }
-    } else {
-        double xn = 1.0;
-
-        for (int i = N - 1; i >= 0; i--) {
-            retVal += p[i] * xn;
-            xn *= x;
-        }
+    if (x == 0.0) {
+        return p[N - 1];
     }
 
-    return retVal;
+    double result = p[0];
+
+    for (size_t i = 1; i < N; ++i) {
+        result = result * x + p[i];
+    }
+
+    return result;
 }
 
 // Calculate the derivative poly coefficients of a given poly
-template<size_t N>
-inline std::array<double, N-1> poly_derivative(const std::array<double, N>& coeffs) {
-    std::array<double, N-1> deriv;
+template <size_t N>
+inline std::array<double, N - 1> poly_derivative(const std::array<double, N> &coeffs) {
+    std::array<double, N - 1> deriv;
     for (size_t i = 0; i < N - 1; ++i) {
         deriv[i] = (N - 1 - i) * coeffs[i];
     }
     return deriv;
 }
 
-template<size_t N>
-inline std::array<double, N-1> poly_monic_derivative(const std::array<double, N>& monic_coeffs) {
-    std::array<double, N-1> deriv;
+template <size_t N>
+inline std::array<double, N - 1> poly_monic_derivative(const std::array<double, N> &monic_coeffs) {
+    std::array<double, N - 1> deriv;
     deriv[0] = 1.0;
     for (size_t i = 1; i < N - 1; ++i) {
         deriv[i] = (N - 1 - i) * monic_coeffs[i] / (N - 1);
@@ -335,12 +336,12 @@ inline std::array<double, N-1> poly_monic_derivative(const std::array<double, N>
 }
 
 // Safe Newton Method
-constexpr double tolerance {1e-14};
+constexpr double tolerance{1e-14};
 
 // Calculate a single zero of polynom p(x) inside [lbound, ubound]
 // Requirements: p(lbound)*p(ubound) < 0, lbound < ubound
-template<size_t N, size_t maxIts = 128>
-inline double shrink_interval(const std::array<double, N>& p, double l, double h) {
+template <size_t N, size_t maxIts = 128>
+inline double shrink_interval(const std::array<double, N> &p, double l, double h) {
     const double fl = poly_eval(p, l);
     const double fh = poly_eval(p, h);
     if (fl == 0.0) {
@@ -361,7 +362,11 @@ inline double shrink_interval(const std::array<double, N>& p, double l, double h
     double df = poly_eval(deriv, rts);
     double temp;
     for (size_t j = 0; j < maxIts; j++) {
-        if ((((rts - h) * df - f) * ((rts - l) * df - f) > 0.0) || (std::abs(2 * f) > std::abs(dxold * df))) {
+        if (f == 0.0) {
+            return rts;
+        }
+        if (df == 0.0 || (((rts - h) * df - f) * ((rts - l) * df - f) > 0.0) ||
+            (std::abs(2 * f) > std::abs(dxold * df))) {
             dxold = dx;
             dx = (h - l) / 2;
             rts = l + dx;

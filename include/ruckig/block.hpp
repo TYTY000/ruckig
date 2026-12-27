@@ -8,29 +8,133 @@
 
 #include <ruckig/profile.hpp>
 
-
 namespace ruckig {
 
 //! Which times are possible for synchronization?
 class Block {
-    template<size_t N>
-    inline static void remove_profile(std::array<Profile, N>& valid_profiles, size_t& valid_profile_counter, size_t index) {
+    static inline bool is_close(double lhs, double rhs) {
+        constexpr double eps = 256 * std::numeric_limits<double>::epsilon();
+
+        return std::abs(lhs - rhs) <= eps * std::max({1.0, std::abs(lhs), std::abs(rhs)});
+    }
+
+    static inline bool is_segment_equivalent(const Profile &lhs, const Profile &rhs) {
+        for (size_t i = 0; i < lhs.t.size(); ++i) {
+            if (!is_close(lhs.t[i], rhs.t[i])) {
+                return false;
+            }
+
+            // Ignore control values of zero-duration segments
+            if (lhs.t[i] == 0.0 && rhs.t[i] == 0.0) {
+                continue;
+            }
+
+            if (lhs.j[i] != rhs.j[i]) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    static inline bool is_trajectory_equivalent(const Profile &lhs, const Profile &rhs) {
+        const auto next_segment = [](const Profile &p, size_t &index, double &duration,
+                                     double &jerk) {
+            while (index < p.t.size() && p.t[index] == 0.0) {
+                ++index;
+            }
+
+            if (index == p.t.size()) {
+                return false;
+            }
+
+            duration = p.t[index];
+            jerk = p.j[index];
+            ++index;
+
+            while (index < p.t.size()) {
+                if (p.t[index] == 0.0) {
+                    ++index;
+                    continue;
+                }
+
+                if (p.j[index] != jerk) {
+                    break;
+                }
+
+                duration += p.t[index];
+                ++index;
+            }
+
+            return true;
+        };
+
+        size_t i = 0;
+        size_t j = 0;
+
+        while (true) {
+            double lhs_t, lhs_j;
+            double rhs_t, rhs_j;
+
+            const bool has_lhs = next_segment(lhs, i, lhs_t, lhs_j);
+            const bool has_rhs = next_segment(rhs, j, rhs_t, rhs_j);
+
+            if (!has_lhs || !has_rhs) {
+                return has_lhs == has_rhs;
+            }
+
+            if (!is_close(lhs_t, rhs_t) || lhs_j != rhs_j) {
+                return false;
+            }
+        }
+    }
+
+    static inline bool is_equivalent_profile(const Profile &lhs, const Profile &rhs) {
+        if (!is_close(lhs.t_sum.back(), rhs.t_sum.back())) {
+            return false;
+        }
+
+        return is_segment_equivalent(lhs, rhs) || is_trajectory_equivalent(lhs, rhs);
+    }
+
+    template <size_t N>
+    inline static void remove_profile(std::array<Profile, N> &valid_profiles,
+                                      size_t &valid_profile_counter, size_t index) {
         for (size_t i = index; i < valid_profile_counter - 1; ++i) {
             valid_profiles[i] = valid_profiles[i + 1];
         }
         valid_profile_counter -= 1;
     }
 
+    template <size_t N>
+    static inline void remove_duplicate_profiles(std::array<Profile, N> &valid_profiles,
+                                                 size_t &valid_profile_counter) {
+        for (size_t i = 0; i < valid_profile_counter; ++i) {
+            size_t j = i + 1;
+
+            while (j < valid_profile_counter) {
+                if (is_equivalent_profile(valid_profiles[i], valid_profiles[j])) {
+                    remove_profile(valid_profiles, valid_profile_counter, j);
+                } else {
+                    ++j;
+                }
+            }
+        }
+    }
+
 public:
     struct Interval {
         double left, right; // [s]
-        Profile profile; // Profile corresponding to right (end) time
+        Profile profile;    // Profile corresponding to right (end) time
 
-        explicit Interval(double left, double right): left(left), right(right) { }
+        explicit Interval(double left, double right) : left(left), right(right) {}
 
-        explicit Interval(const Profile& profile_left, const Profile& profile_right) {
-            const double left_duration = profile_left.t_sum.back() + profile_left.brake.duration + profile_left.accel.duration;
-            const double right_duration = profile_right.t_sum.back() + profile_right.brake.duration + profile_right.accel.duration;
+        explicit Interval(const Profile &profile_left, const Profile &profile_right) {
+            const double left_duration = profile_left.t_sum.back() + profile_left.brake.duration +
+                                         profile_left.accel.duration;
+            const double right_duration = profile_right.t_sum.back() +
+                                          profile_right.brake.duration +
+                                          profile_right.accel.duration;
             if (left_duration < right_duration) {
                 left = left_duration;
                 right = right_duration;
@@ -43,7 +147,7 @@ public:
         };
     };
 
-    void set_min_profile(const Profile& profile) {
+    void set_min_profile(const Profile &profile) {
         p_min = profile;
         t_min = p_min.t_sum.back() + p_min.brake.duration + p_min.accel.duration;
         a = std::nullopt;
@@ -51,30 +155,41 @@ public:
     }
 
     Profile p_min; // Save min profile so that it doesn't need to be recalculated in Step2
-    double t_min; // [s]
+    double t_min;  // [s]
 
-    // Max. 2 intervals can be blocked: called a and b with corresponding profiles, order does not matter
+    // Max. 2 intervals can be blocked: called a and b with corresponding profiles, order does not
+    // matter
     std::optional<Interval> a, b;
 
-    template<size_t N, bool numerical_robust = true>
-    static bool calculate_block(Block& block, std::array<Profile, N>& valid_profiles, size_t valid_profile_counter) {
+    template <size_t N, bool numerical_robust = true>
+    static bool calculate_block(Block &block, std::array<Profile, N> &valid_profiles,
+                                size_t valid_profile_counter) {
         // std::cout << "---\n " << valid_profile_counter << std::endl;
         // for (size_t i = 0; i < valid_profile_counter; ++i) {
-        //     std::cout << valid_profiles[i].t_sum.back() << " " << valid_profiles[i].to_string() << std::endl;
+        //     std::cout << valid_profiles[i].t_sum.back() << " " << valid_profiles[i].to_string()
+        //     << std::endl;
         // }
+        if (valid_profile_counter == 0 || valid_profile_counter > N) {
+            return false;
+        }
+
+        // Remove duplicate profiles before block calculation
+        remove_duplicate_profiles(valid_profiles, valid_profile_counter);
 
         if (valid_profile_counter == 1) {
             block.set_min_profile(valid_profiles[0]);
             return true;
 
         } else if (valid_profile_counter == 2) {
-            if (std::abs(valid_profiles[0].t_sum.back() - valid_profiles[1].t_sum.back()) < 8 * std::numeric_limits<double>::epsilon()) {
+            if (std::abs(valid_profiles[0].t_sum.back() - valid_profiles[1].t_sum.back()) <
+                8 * std::numeric_limits<double>::epsilon()) {
                 block.set_min_profile(valid_profiles[0]);
                 return true;
             }
 
             if constexpr (numerical_robust) {
-                const size_t idx_min = (valid_profiles[0].t_sum.back() < valid_profiles[1].t_sum.back()) ? 0 : 1;
+                const size_t idx_min =
+                    (valid_profiles[0].t_sum.back() < valid_profiles[1].t_sum.back()) ? 0 : 1;
                 const size_t idx_else_1 = (idx_min + 1) % 2;
 
                 block.set_min_profile(valid_profiles[idx_min]);
@@ -82,14 +197,20 @@ public:
                 return true;
             }
 
-        // Only happens due to numerical issues
+            // Only happens due to numerical issues
         } else if (valid_profile_counter == 4) {
             // Find "identical" profiles
-            if (std::abs(valid_profiles[0].t_sum.back() - valid_profiles[1].t_sum.back()) < 32 * std::numeric_limits<double>::epsilon() && valid_profiles[0].direction != valid_profiles[1].direction) {
+            if (std::abs(valid_profiles[0].t_sum.back() - valid_profiles[1].t_sum.back()) <
+                    32 * std::numeric_limits<double>::epsilon() &&
+                valid_profiles[0].direction != valid_profiles[1].direction) {
                 remove_profile<N>(valid_profiles, valid_profile_counter, 1);
-            } else if (std::abs(valid_profiles[2].t_sum.back() - valid_profiles[3].t_sum.back()) < 256 * std::numeric_limits<double>::epsilon() && valid_profiles[2].direction != valid_profiles[3].direction) {
+            } else if (std::abs(valid_profiles[2].t_sum.back() - valid_profiles[3].t_sum.back()) <
+                           256 * std::numeric_limits<double>::epsilon() &&
+                       valid_profiles[2].direction != valid_profiles[3].direction) {
                 remove_profile<N>(valid_profiles, valid_profile_counter, 3);
-            } else if (std::abs(valid_profiles[0].t_sum.back() - valid_profiles[3].t_sum.back()) < 256 * std::numeric_limits<double>::epsilon() && valid_profiles[0].direction != valid_profiles[3].direction) {
+            } else if (std::abs(valid_profiles[0].t_sum.back() - valid_profiles[3].t_sum.back()) <
+                           256 * std::numeric_limits<double>::epsilon() &&
+                       valid_profiles[0].direction != valid_profiles[3].direction) {
                 remove_profile<N>(valid_profiles, valid_profile_counter, 3);
             } else {
                 return false;
@@ -100,7 +221,9 @@ public:
         }
 
         // Find index of fastest profile
-        const auto idx_min_it = std::min_element(valid_profiles.cbegin(), valid_profiles.cbegin() + valid_profile_counter, [](const Profile& a, const Profile& b) { return a.t_sum.back() < b.t_sum.back(); });
+        const auto idx_min_it = std::min_element(
+            valid_profiles.cbegin(), valid_profiles.cbegin() + valid_profile_counter,
+            [](const Profile &a, const Profile &b) { return a.t_sum.back() < b.t_sum.back(); });
         const size_t idx_min = std::distance(valid_profiles.cbegin(), idx_min_it);
 
         block.set_min_profile(valid_profiles[idx_min]);
@@ -132,10 +255,11 @@ public:
     }
 
     inline bool is_blocked(double t) const {
-        return (t < t_min) || (a && a->left < t && t < a->right) || (b && b->left < t && t < b->right);
+        return (t < t_min) || (a && a->left < t && t < a->right) ||
+               (b && b->left < t && t < b->right);
     }
 
-    const Profile& get_profile(double t) const {
+    const Profile &get_profile(double t) const {
         if (b && t >= b->right) {
             return b->profile;
         }

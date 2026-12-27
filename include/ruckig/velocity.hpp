@@ -3,6 +3,8 @@
 #include <array>
 #include <optional>
 
+#include <ruckig/block.hpp>
+#include <ruckig/profile.hpp>
 
 namespace ruckig {
 
@@ -11,6 +13,9 @@ class VelocityThirdOrderStep1 {
     using ReachedLimits = Profile::ReachedLimits;
     using ControlSigns = Profile::ControlSigns;
 
+    static constexpr size_t MAX_VALID_PROFILES = 3;
+    static constexpr size_t PROFILE_CAPACITY = MAX_VALID_PROFILES + 1;
+
     const double a0, af;
     const double _aMax, _aMin, _jMax;
 
@@ -18,27 +23,29 @@ class VelocityThirdOrderStep1 {
     double vd;
 
     // Max 3 valid profiles + 1 for probing
-    std::array<Profile, 4> valid_profiles;
+    std::array<Profile, PROFILE_CAPACITY> valid_profiles;
     using ProfileIter = decltype(valid_profiles)::iterator;
 
-    void time_acc0(ProfileIter& profile, double aMax, double aMin, double jMax, bool return_after_found) const;
-    void time_none(ProfileIter& profile, double aMax, double aMin, double jMax, bool return_after_found) const;
+    void time_acc0(ProfileIter &profile, double aMax, double aMin, double jMax,
+                   bool return_after_found) const;
+    void time_none(ProfileIter &profile, double aMax, double aMin, double jMax,
+                   bool return_after_found) const;
 
     // Only for zero-limits case
-    bool time_all_single_step(Profile* profile, double aMax, double aMin, double jMax) const;
+    bool time_all_single_step(Profile *profile, double aMax, double aMin, double jMax) const;
 
-    inline void add_profile(ProfileIter& profile) const {
+    inline void add_profile(ProfileIter &profile) const {
         const auto prev_profile = profile;
         ++profile;
         profile->set_boundary(*prev_profile);
     }
 
 public:
-    explicit VelocityThirdOrderStep1(double v0, double a0, double vf, double af, double aMax, double aMin, double jMax);
+    explicit VelocityThirdOrderStep1(double v0, double a0, double vf, double af, double aMax,
+                                     double aMin, double jMax);
 
-    bool get_profile(const Profile& input, Block& block);
+    bool get_profile(const Profile &input, Block &block);
 };
-
 
 //! Mathematical equations for Step 2 in third-order velocity interface: Time synchronization
 class VelocityThirdOrderStep2 {
@@ -51,19 +58,19 @@ class VelocityThirdOrderStep2 {
     // Pre-calculated expressions
     double vd, ad;
 
-    bool time_acc0(Profile& profile, double aMax, double aMin, double jMax);
-    bool time_none(Profile& profile, double aMax, double aMin, double jMax);
+    bool time_acc0(Profile &profile, double aMax, double aMin, double jMax);
+    bool time_none(Profile &profile, double aMax, double aMin, double jMax);
 
-    inline bool check_all(Profile& profile, double aMax, double aMin, double jMax) {
+    inline bool check_all(Profile &profile, double aMax, double aMin, double jMax) {
         return time_acc0(profile, aMax, aMin, jMax) || time_none(profile, aMax, aMin, jMax);
     }
 
 public:
-    explicit VelocityThirdOrderStep2(double tf, double v0, double a0, double vf, double af, double aMax, double aMin, double jMax);
+    explicit VelocityThirdOrderStep2(double tf, double v0, double a0, double vf, double af,
+                                     double aMax, double aMin, double jMax);
 
-    bool get_profile(Profile& profile);
+    bool get_profile(Profile &profile);
 };
-
 
 //! Mathematical equations for Step 1 in second-order velocity interface: Extremal profiles
 class VelocitySecondOrderStep1 {
@@ -73,9 +80,8 @@ class VelocitySecondOrderStep1 {
 public:
     explicit VelocitySecondOrderStep1(double v0, double vf, double aMax, double aMin);
 
-    bool get_profile(const Profile& input, Block& block);
+    bool get_profile(const Profile &input, Block &block);
 };
-
 
 //! Mathematical equations for Step 2 in second-order velocity interface: Time synchronization
 class VelocitySecondOrderStep2 {
@@ -85,7 +91,7 @@ class VelocitySecondOrderStep2 {
 public:
     explicit VelocitySecondOrderStep2(double tf, double v0, double vf, double aMax, double aMin);
 
-    bool get_profile(Profile& profile);
+    bool get_profile(Profile &profile);
 };
 
 } // namespace ruckig
